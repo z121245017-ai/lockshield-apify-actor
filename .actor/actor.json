@@ -1,0 +1,54 @@
+{
+  "actorSpecification": 1,
+  "name": "lockshield-supply-chain-sbom-auditor",
+  "title": "LockShield — GitHub Lockfile AGPL/BUSL License, Supply-Chain & CycloneDX 1.5 SBOM Auditor",
+  "description": "Audit GitHub repositories or raw lockfiles (package-lock.json, pnpm-lock.yaml, Cargo.lock, poetry.lock, uv.lock) for AGPL/SSPL/BUSL SaaS license contamination, postinstall hooks, typosquats, and generate deterministic CycloneDX 1.5 SBOMs.",
+  "version": "1.0",
+  "buildTag": "latest",
+  "minMemoryMbytes": 256,
+  "maxMemoryMbytes": 1024,
+  "input": "./input_schema.json",
+  "dockerfile": "../Dockerfile",
+  "storages": {
+    "dataset": {
+      "actorSpecification": 1,
+      "title": "Lockfile Compliance & Supply-Chain Audit Results",
+      "views": {
+        "overview": {
+          "title": "Audit Overview",
+          "transformation": {
+            "fields": [
+              "target",
+              "filename",
+              "ecosystem",
+              "deploymentMode",
+              "verdict",
+              "totalDependencies",
+              "criticalCount",
+              "highCount",
+              "mediumCount",
+              "sbomKey",
+              "reportKey"
+            ]
+          },
+          "display": {
+            "component": "table",
+            "properties": {
+              "target": { "label": "Target Repo / URL", "format": "text" },
+              "filename": { "label": "Lockfile", "format": "text" },
+              "ecosystem": { "label": "Ecosystem", "format": "text" },
+              "deploymentMode": { "label": "Mode", "format": "text" },
+              "verdict": { "label": "Verdict", "format": "text" },
+              "totalDependencies": { "label": "Deps", "format": "number" },
+              "criticalCount": { "label": "Critical", "format": "number" },
+              "highCount": { "label": "High", "format": "number" },
+              "mediumCount": { "label": "Medium", "format": "number" },
+              "sbomKey": { "label": "CycloneDX 1.5 Key", "format": "text" },
+              "reportKey": { "label": "DD Report Key", "format": "text" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

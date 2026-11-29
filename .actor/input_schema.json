@@ -1,0 +1,86 @@
+{
+  "title": "LockShield Supply-Chain & SBOM Auditor Input",
+  "description": "Provide public GitHub repositories, raw lockfile URLs, or direct lockfile text to audit SPDX copyleft/SaaS license blockers, install hooks, typosquats, and generate CycloneDX 1.5 SBOMs.",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "githubRepos": {
+      "title": "GitHub Repositories",
+      "type": "array",
+      "description": "List of GitHub repositories (e.g. 'owner/repo', 'owner/repo@branch', or full https://github.com/owner/repo URLs). Automatically discovers root package-lock.json, pnpm-lock.yaml, Cargo.lock, poetry.lock, and uv.lock.",
+      "editor": "stringList",
+      "prefill": ["z121245017-ai/novacraft-x402-api"]
+    },
+    "lockfileUrls": {
+      "title": "Raw Lockfile URLs",
+      "type": "array",
+      "description": "Direct HTTPS URLs pointing to raw lockfiles (package-lock.json, pnpm-lock.yaml, Cargo.lock, poetry.lock, or uv.lock).",
+      "editor": "stringList"
+    },
+    "lockfileContent": {
+      "title": "Inline Lockfile Content (Optional)",
+      "type": "string",
+      "description": "Paste raw text content of a lockfile directly when auditing private or local files without external URLs.",
+      "editor": "textarea"
+    },
+    "filenameHint": {
+      "title": "Inline Filename Hint",
+      "type": "string",
+      "description": "Optional filename hint for inline lockfileContent (e.g. package-lock.json, pnpm-lock.yaml, Cargo.lock, poetry.lock, uv.lock).",
+      "editor": "textfield",
+      "default": "package-lock.json"
+    },
+    "deploymentMode": {
+      "title": "Deployment Policy Mode",
+      "type": "string",
+      "description": "Distribution model used for SPDX policy evaluation: 'saas' blocks AGPL/SSPL/BUSL/FSL/Commons-Clause; 'binary' also blocks GPL; 'internal' checks non-commercial & supply-chain risks.",
+      "editor": "select",
+      "enum": ["saas", "binary", "internal"],
+      "enumTitles": [
+        "Hosted Commercial SaaS (blocks AGPL/SSPL/BUSL)",
+        "Distributed Proprietary Binary / SDK (also blocks GPL)",
+        "Internal Tool Only (checks CC-BY-NC & supply-chain)"
+      ],
+      "default": "saas"
+    },
+    "includeDev": {
+      "title": "Enforce License Policy on devDependencies",
+      "type": "boolean",
+      "description": "When enabled, applies production license blockers to devDependencies as well as runtime dependencies. Supply-chain install hooks always scan both.",
+      "default": false
+    },
+    "failOnUnknownLicense": {
+      "title": "Flag Unknown / Missing Licenses",
+      "type": "boolean",
+      "description": "When enabled, flags dependencies without a declared SPDX license identifier as HIGH severity findings.",
+      "default": false
+    },
+    "generateCycloneDxSbom": {
+      "title": "Generate CycloneDX 1.5 JSON SBOM",
+      "type": "boolean",
+      "description": "Saves a deterministic CycloneDX 1.5 JSON SBOM per audited lockfile to the run's Key-Value Store (billed as a 'cyclonedx-sbom-generated' event when Pay-Per-Event is enabled).",
+      "default": true
+    },
+    "generateMarkdownReport": {
+      "title": "Generate Markdown Due-Diligence Report",
+      "type": "boolean",
+      "description": "Saves a human-readable M&A / compliance Markdown due-diligence summary per audited lockfile to the run's Key-Value Store.",
+      "default": true
+    },
+    "maxLockfiles": {
+      "title": "Max Lockfiles to Audit",
+      "type": "integer",
+      "description": "Safety cap on the maximum number of lockfiles audited in a single run.",
+      "minimum": 1,
+      "maximum": 200,
+      "default": 25
+    },
+    "githubToken": {
+      "title": "GitHub Personal Access Token (Optional)",
+      "type": "string",
+      "description": "Optional token for higher GitHub API rate limits or private repositories. Never logged or stored in outputs.",
+      "editor": "textfield",
+      "isSecret": true
+    }
+  }
+}

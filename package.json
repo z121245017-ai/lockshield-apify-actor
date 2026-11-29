@@ -1,0 +1,19 @@
+{
+  "name": "lockshield-apify-actor",
+  "version": "1.0.0",
+  "description": "Apify Pay-Per-Event Actor auditing GitHub repositories and multi-ecosystem lockfiles (npm, pnpm, Cargo, Poetry, uv) for AGPL/SSPL/BUSL copyleft contamination, supply-chain install hooks, typosquats, and CycloneDX 1.5 SBOM generation.",
+  "type": "module",
+  "license": "MIT",
+  "author": "z121245017-ai",
+  "main": "src/main.mjs",
+  "scripts": {
+    "start": "node src/main.mjs",
+    "test": "node --test test/actor.test.mjs"
+  },
+  "dependencies": {
+    "apify": "^3.2.6"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
