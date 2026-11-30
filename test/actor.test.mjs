@@ -49,30 +49,38 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8e3592472072e6e22e0a54d5904d9febf8508f65fb8552499a1abc7d1078c3a"
 `;
 
-function createMockRuntime(chargeLimit = Infinity) {
+function createMockRuntime(budget = Infinity, prices = {}) {
   const charges = [];
   const dataset = [];
   const kvStore = new Map();
-  let chargedTotal = 0;
+  const operations = [];
+  const remaining = (event) => Math.floor(budget / (prices[event] ?? 1));
 
   return {
     charges,
     dataset,
     kvStore,
+    operations,
     runtime: {
       log: { info: () => {}, warning: () => {}, error: () => {} },
-      async charge({ eventName, count = 1 }) {
-        charges.push({ eventName, count });
-        chargedTotal += count;
+      canCharge: (event) => remaining(event) > 0,
+      async charge({ eventName, count }) {
+        const chargedCount = Math.min(count, remaining(eventName));
+        charges.push({ eventName, count, chargedCount });
+        operations.push([eventName, chargedCount]);
+        budget -= chargedCount * (prices[eventName] ?? 1);
         return {
-          chargedCount: count,
-          chargeLimitReached: chargedTotal >= chargeLimit,
+          chargedCount,
+          eventChargeLimitReached: remaining(eventName) === 0,
+          chargeableWithinLimit: Object.fromEntries(Object.values(PPE_EVENTS).map((event) => [event, remaining(event)])),
         };
       },
       async pushData(item) {
+        operations.push(['dataset']);
         dataset.push(item);
       },
       async setValue(key, value) {
+        operations.push(['kv', key]);
         kvStore.set(key, value);
       },
     },
@@ -150,8 +158,10 @@ test('Inline lockfile audit detects AGPL/install-script/HTTP/SHA-1, charges PPE 
   assert.ok(mock.kvStore.has('AUDIT_SUMMARY'));
 });
 
-test('GitHub repo discovery + raw URL batch audit works against local mock HTTP server and respects PPE budget cap', async () => {
+test('GitHub repo discovery is lazy and preserves the last paid audit and SBOM', async () => {
+  const requests = [];
   const server = http.createServer((req, res) => {
+    requests.push(req.url);
     if (req.url === '/repos/acme/web-app/contents') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
@@ -210,6 +220,14 @@ test('GitHub repo discovery + raw URL batch audit works against local mock HTTP 
     assert.equal(summary.stoppedDueToChargeLimit, true);
     assert.equal(results[0].filename, 'package-lock.json');
     assert.equal(mock.charges.length, 2);
+    assert.deepEqual(requests, ['/repos/acme/web-app/contents', '/raw/package-lock.json']);
+    assert.deepEqual(mock.operations, [
+      [PPE_EVENTS.LOCKFILE_AUDITED, 1],
+      [PPE_EVENTS.CYCLONEDX_SBOM_GENERATED, 1],
+      ['kv', results[0].sbomKey],
+      ['dataset'],
+      ['kv', 'AUDIT_SUMMARY'],
+    ]);
 
     // Unlimited run processes both lockfiles (npm + Cargo)
     const fullMock = createMockRuntime(Infinity);
@@ -234,4 +252,16 @@ test('GitHub repo discovery + raw URL batch audit works against local mock HTTP 
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('A zero audit budget avoids remote reads and paid outputs', async () => {
+  const mock = createMockRuntime(0);
+  const { summary } = await runLockShieldActor(
+    { lockfileUrls: ['https://example.test/package-lock.json'] },
+    mock.runtime,
+    { fetchFn: async () => assert.fail('Unexpected fetch') },
+  );
+  assert.equal(summary.auditedLockfiles, 0);
+  assert.equal(summary.stoppedDueToChargeLimit, true);
+  assert.deepEqual(mock.operations, [['kv', 'AUDIT_SUMMARY']]);
 });

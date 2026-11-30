@@ -1,9 +1,7 @@
-import { Actor } from 'apify';
+import { Actor, log } from 'apify';
 import { runLockShieldActor } from './runner.mjs';
 
-await Actor.init();
-
-try {
+await Actor.main(async () => {
   const input = (await Actor.getInput()) || {};
   const hasAnyInput =
     (Array.isArray(input.githubRepos) && input.githubRepos.length > 0) ||
@@ -16,14 +14,17 @@ try {
     );
   }
 
+  const charging = Actor.getChargingManager();
+  const usesPpe = charging.getPricingInfo().isPayPerEvent;
   const { summary } = await runLockShieldActor(input, {
-    log: Actor.log,
-    charge: (opts) => Actor.charge(opts),
+    log,
+    canCharge: (eventName) => !usesPpe || charging.calculateMaxEventChargeCountWithinLimit(eventName) >= 1,
+    charge: ({ eventName, count }) => usesPpe
+      ? Actor.charge({ eventName, count })
+      : { chargedCount: count },
     pushData: (item) => Actor.pushData(item),
     setValue: (key, val, opts) => Actor.setValue(key, val, opts),
   });
 
-  Actor.log.info('LockShield audit complete', summary);
-} finally {
-  await Actor.exit();
-}
+  log.info('LockShield audit complete', summary);
+});

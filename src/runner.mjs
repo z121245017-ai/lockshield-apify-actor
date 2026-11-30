@@ -57,70 +57,73 @@ function defaultHeaders(githubToken) {
   return headers;
 }
 
-export async function discoverGitHubRepoLockfiles(spec, options = {}) {
+async function* iterateGitHubRepoLockfiles(spec, options) {
   const fetchFn = options.fetchFn || globalThis.fetch;
   const apiBase = (options.githubApiBase || 'https://api.github.com').replace(/\/+$/, '');
   const rawBase = (options.githubRawBase || 'https://raw.githubusercontent.com').replace(/\/+$/, '');
   const headers = defaultHeaders(options.githubToken);
-
-  const discovered = [];
+  const canRead = options.canRead || (() => true);
   const candidateSet = new Set(CANDIDATE_LOCKFILES);
 
-  // 1. Try GitHub Contents API on repo root to discover exact lockfiles present in 1 request
+  // 1. List lockfiles in one GitHub API request, then stream their contents.
   const refQuery = spec.ref ? `?ref=${encodeURIComponent(spec.ref)}` : '';
   const contentsUrl = `${apiBase}/repos/${encodeURIComponent(spec.owner)}/${encodeURIComponent(spec.repo)}/contents${refQuery}`;
   let apiSucceeded = false;
 
   try {
+    if (!await canRead()) return;
     const res = await fetchFn(contentsUrl, { headers });
     if (res.ok) {
       const entries = await res.json();
       if (Array.isArray(entries)) {
         apiSucceeded = true;
         for (const entry of entries) {
-          if (entry && entry.type === 'file' && candidateSet.has(entry.name) && entry.download_url) {
-            const rawRes = await fetchFn(entry.download_url, { headers });
-            if (rawRes.ok) {
-              discovered.push({
-                target: `${spec.owner}/${spec.repo}`,
-                sourceUrl: entry.html_url || entry.download_url,
-                filename: entry.name,
-                content: await rawRes.text(),
-              });
-            }
+          if (entry?.type !== 'file' || !candidateSet.has(entry.name) || !entry.download_url) continue;
+          if (!await canRead()) return;
+          const rawRes = await fetchFn(entry.download_url, { headers });
+          if (rawRes.ok) {
+            yield {
+              target: `${spec.owner}/${spec.repo}`,
+              sourceUrl: entry.html_url || entry.download_url,
+              filename: entry.name,
+              content: await rawRes.text(),
+            };
           }
         }
       }
     }
   } catch {
-    // Fall back to direct raw URL probes if GitHub API is unreachable or rate-limited
+    // Fall back to raw URL probes if the API listing is unavailable.
   }
 
-  // 2. Fallback to raw.githubusercontent.com on requested ref or main/master
-  if (!apiSucceeded && discovered.length === 0) {
-    const refsToTry = spec.ref ? [spec.ref] : ['main', 'master'];
-    for (const branch of refsToTry) {
-      for (const name of CANDIDATE_LOCKFILES) {
-        const rawUrl = `${rawBase}/${encodeURIComponent(spec.owner)}/${encodeURIComponent(spec.repo)}/${encodeURIComponent(branch)}/${name}`;
-        try {
-          const rawRes = await fetchFn(rawUrl, { headers });
-          if (rawRes.ok) {
-            discovered.push({
-              target: `${spec.owner}/${spec.repo}@${branch}`,
-              sourceUrl: rawUrl,
-              filename: name,
-              content: await rawRes.text(),
-            });
-          }
-        } catch {
-          // Ignore network miss for absent candidate lockfiles
+  if (apiSucceeded) return;
+
+  // 2. Probe raw URLs on the requested ref or main/master.
+  const refsToTry = spec.ref ? [spec.ref] : ['main', 'master'];
+  for (const branch of refsToTry) {
+    let foundInBranch = false;
+    for (const name of CANDIDATE_LOCKFILES) {
+      if (!await canRead()) return;
+      const rawUrl = `${rawBase}/${encodeURIComponent(spec.owner)}/${encodeURIComponent(spec.repo)}/${encodeURIComponent(branch)}/${name}`;
+      try {
+        const rawRes = await fetchFn(rawUrl, { headers });
+        if (rawRes.ok) {
+          const content = await rawRes.text();
+          foundInBranch = true;
+          yield { target: `${spec.owner}/${spec.repo}@${branch}`, sourceUrl: rawUrl, filename: name, content };
         }
+      } catch {
+        // Ignore absent candidate lockfiles.
       }
-      if (discovered.length > 0) break;
     }
+    if (foundInBranch) return;
   }
+}
 
-  return discovered;
+export async function discoverGitHubRepoLockfiles(spec, options = {}) {
+  const files = [];
+  for await (const file of iterateGitHubRepoLockfiles(spec, options)) files.push(file);
+  return files;
 }
 
 export async function fetchRawLockfileUrl(rawUrl, options = {}) {
@@ -154,11 +157,18 @@ export async function runLockShieldActor(input = {}, runtime = {}, options = {})
   const maxLockfiles = Math.max(1, Math.min(200, Number(input.maxLockfiles) || 25));
 
   const log = runtime.log || { info: () => {}, warning: () => {}, error: () => {} };
-  const charge = async (eventName, count = 1) => {
-    if (typeof runtime.charge === 'function') {
-      return await runtime.charge({ eventName, count });
+  const unavailableEvents = new Set();
+  const canCharge = async (eventName) => !unavailableEvents.has(eventName) &&
+    (await runtime.canCharge?.(eventName)) !== false;
+  const charge = async (eventName) => {
+    if (typeof runtime.charge !== 'function') return true;
+    const result = await runtime.charge({ eventName, count: 1 });
+    for (const [event, count] of Object.entries(result?.chargeableWithinLimit ?? {})) {
+      if (count < 1) unavailableEvents.add(event);
     }
-    return { chargedCount: count, chargeLimitReached: false };
+    const charged = result?.chargedCount === 1;
+    if (!charged || result.eventChargeLimitReached) unavailableEvents.add(eventName);
+    return charged;
   };
   const pushData = async (item) => {
     if (typeof runtime.pushData === 'function') {
@@ -171,91 +181,91 @@ export async function runLockShieldActor(input = {}, runtime = {}, options = {})
     }
   };
 
-  const targets = [];
-
-  // 1. Inline lockfile content
-  if (typeof input.lockfileContent === 'string' && input.lockfileContent.trim()) {
-    targets.push({
-      target: 'inline-input',
-      sourceUrl: null,
-      filename: String(input.filenameHint || 'package-lock.json').trim() || 'package-lock.json',
-      content: input.lockfileContent,
-    });
-  }
-
-  // 2. Direct raw lockfile URLs
-  const lockfileUrls = Array.isArray(input.lockfileUrls) ? input.lockfileUrls : [];
-  for (const url of lockfileUrls) {
-    if (targets.length >= maxLockfiles) break;
-    const trimmed = String(url || '').trim();
-    if (!trimmed) continue;
-    try {
-      const item = await fetchRawLockfileUrl(trimmed, {
-        ...options,
-        githubToken: input.githubToken,
-      });
-      targets.push(item);
-    } catch (err) {
-      log.warning(`Skipped URL ${trimmed}: ${err.message}`);
-      await pushData({
-        target: trimmed,
-        sourceUrl: trimmed,
-        filename: null,
-        ecosystem: null,
-        deploymentMode,
-        verdict: 'FETCH_ERROR',
-        error: err.message,
-      });
-    }
-  }
-
-  // 3. GitHub repositories
-  const githubRepos = Array.isArray(input.githubRepos) ? input.githubRepos : [];
-  for (const rawSpec of githubRepos) {
-    if (targets.length >= maxLockfiles) break;
-    const spec = parseGitHubRepoSpec(rawSpec);
-    if (!spec) {
-      log.warning(`Invalid GitHub repository spec: ${rawSpec}`);
-      await pushData({
-        target: String(rawSpec || ''),
-        sourceUrl: null,
-        filename: null,
-        ecosystem: null,
-        deploymentMode,
-        verdict: 'INVALID_REPO_SPEC',
-        error: 'Expected owner/repo or https://github.com/owner/repo',
-      });
-      continue;
-    }
-    const found = await discoverGitHubRepoLockfiles(spec, {
-      ...options,
-      githubToken: input.githubToken,
-    });
-    if (found.length === 0) {
-      await pushData({
-        target: `${spec.owner}/${spec.repo}`,
-        sourceUrl: `https://github.com/${spec.owner}/${spec.repo}`,
-        filename: null,
-        ecosystem: null,
-        deploymentMode,
-        verdict: 'NO_LOCKFILE_FOUND',
-        error: `No root lockfile (${CANDIDATE_LOCKFILES.join(', ')}) found.`,
-      });
-      continue;
-    }
-    for (const f of found) {
-      if (targets.length >= maxLockfiles) break;
-      targets.push(f);
-    }
-  }
-
   const results = [];
   let stopDueToBudget = false;
+  async function canRead() {
+    if (results.length >= maxLockfiles) return false;
+    if (await canCharge(PPE_EVENTS.LOCKFILE_AUDITED)) return true;
+    stopDueToBudget = true;
+    return false;
+  }
 
-  for (let i = 0; i < targets.length; i += 1) {
-    if (stopDueToBudget) break;
-    const item = targets[i];
+  async function* sources() {
+    if (typeof input.lockfileContent === 'string' && input.lockfileContent.trim()) {
+      if (!await canRead()) return;
+      yield {
+        target: 'inline-input',
+        sourceUrl: null,
+        filename: String(input.filenameHint || 'package-lock.json').trim() || 'package-lock.json',
+        content: input.lockfileContent,
+      };
+    }
 
+    const lockfileUrls = Array.isArray(input.lockfileUrls) ? input.lockfileUrls : [];
+    for (const url of lockfileUrls) {
+      const trimmed = String(url || '').trim();
+      if (!trimmed) continue;
+      if (!await canRead()) return;
+      let item;
+      try {
+        item = await fetchRawLockfileUrl(trimmed, { ...options, githubToken: input.githubToken });
+      } catch (err) {
+        log.warning(`Skipped URL ${trimmed}: ${err.message}`);
+        await pushData({
+          target: trimmed,
+          sourceUrl: trimmed,
+          filename: null,
+          ecosystem: null,
+          deploymentMode,
+          verdict: 'FETCH_ERROR',
+          error: err.message,
+        });
+        continue;
+      }
+      yield item;
+    }
+
+    const githubRepos = Array.isArray(input.githubRepos) ? input.githubRepos : [];
+    for (const rawSpec of githubRepos) {
+      if (!await canRead()) return;
+      const spec = parseGitHubRepoSpec(rawSpec);
+      if (!spec) {
+        log.warning(`Invalid GitHub repository spec: ${rawSpec}`);
+        await pushData({
+          target: String(rawSpec || ''),
+          sourceUrl: null,
+          filename: null,
+          ecosystem: null,
+          deploymentMode,
+          verdict: 'INVALID_REPO_SPEC',
+          error: 'Expected owner/repo or https://github.com/owner/repo',
+        });
+        continue;
+      }
+      let found = false;
+      for await (const file of iterateGitHubRepoLockfiles(spec, {
+        ...options,
+        githubToken: input.githubToken,
+        canRead,
+      })) {
+        found = true;
+        yield file;
+      }
+      if (!found) {
+        await pushData({
+          target: `${spec.owner}/${spec.repo}`,
+          sourceUrl: `https://github.com/${spec.owner}/${spec.repo}`,
+          filename: null,
+          ecosystem: null,
+          deploymentMode,
+          verdict: 'NO_LOCKFILE_FOUND',
+          error: `No root lockfile (${CANDIDATE_LOCKFILES.join(', ')}) found.`,
+        });
+      }
+    }
+  }
+
+  for await (const item of sources()) {
     const report = auditLockfile(item.content, {
       filename: item.filename,
       deploymentMode,
@@ -263,27 +273,28 @@ export async function runLockShieldActor(input = {}, runtime = {}, options = {})
       failOnUnknownLicense,
     });
 
-    const chargeRes = await charge(PPE_EVENTS.LOCKFILE_AUDITED, 1);
-    if (chargeRes && chargeRes.chargeLimitReached) {
+    if (!await charge(PPE_EVENTS.LOCKFILE_AUDITED)) {
       stopDueToBudget = true;
+      break;
     }
 
-    const baseKey = sanitizeKvKey(`${i + 1}-${item.target}-${item.filename}`);
+    const baseKey = sanitizeKvKey(`${results.length + 1}-${item.target}-${item.filename}`);
     let sbomKey = null;
     let reportKey = null;
 
-    if (generateCycloneDxSbom && !stopDueToBudget) {
-      const sbom = exportCycloneDx15Sbom(report, {
-        applicationName: item.target,
-        applicationVersion: '1.0.0',
-        excludeDev: !includeDev,
-      });
-      sbomKey = `${baseKey}.cdx.json`;
-      await setValue(sbomKey, sbom);
-      const sbomCharge = await charge(PPE_EVENTS.CYCLONEDX_SBOM_GENERATED, 1);
-      if (sbomCharge && sbomCharge.chargeLimitReached) {
-        stopDueToBudget = true;
+    if (generateCycloneDxSbom) {
+      if (await canCharge(PPE_EVENTS.CYCLONEDX_SBOM_GENERATED)) {
+        const sbom = exportCycloneDx15Sbom(report, {
+          applicationName: item.target,
+          applicationVersion: '1.0.0',
+          excludeDev: !includeDev,
+        });
+        if (await charge(PPE_EVENTS.CYCLONEDX_SBOM_GENERATED)) {
+          sbomKey = `${baseKey}.cdx.json`;
+          await setValue(sbomKey, sbom);
+        }
       }
+      if (!sbomKey) stopDueToBudget = true;
     }
 
     if (generateMarkdownReport) {

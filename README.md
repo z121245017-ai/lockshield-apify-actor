@@ -40,7 +40,7 @@ Automated Apify Actor for **SaaS M&A due diligence, CI/CD compliance gates, and 
 
 ## Pay-Per-Event (PPE) Billing Events
 
-This Actor integrates Apify's `Actor.charge()` API with graceful budget-cap enforcement (`chargeLimitReached`):
+The Actor checks affordability before reading a lockfile and bills each event before writing its output. The Markdown report is included with the audit.
 
 | Event Name | Trigger | Recommended Price |
 | :--- | :--- | :---: |
