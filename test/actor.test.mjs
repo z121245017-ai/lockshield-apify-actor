@@ -79,15 +79,22 @@ function createMockRuntime(chargeLimit = Infinity) {
   };
 }
 
-test('Apify .actor metadata and input_schema JSON are valid and consistent', () => {
+test('Apify .actor metadata, input_schema, and output_schema JSON are valid and consistent', () => {
   const actorJson = JSON.parse(fs.readFileSync(path.join(ROOT, '.actor/actor.json'), 'utf8'));
   const inputSchema = JSON.parse(fs.readFileSync(path.join(ROOT, '.actor/input_schema.json'), 'utf8'));
+  const outputSchema = JSON.parse(fs.readFileSync(path.join(ROOT, '.actor/output_schema.json'), 'utf8'));
 
   assert.equal(actorJson.actorSpecification, 1);
+  assert.ok(actorJson.title.length <= 63);
   assert.equal(actorJson.input, './input_schema.json');
+  assert.equal(actorJson.output, './output_schema.json');
   assert.equal(actorJson.dockerfile, '../Dockerfile');
   assert.ok(fs.existsSync(path.join(ROOT, 'Dockerfile')));
   assert.equal(inputSchema.schemaVersion, 1);
+  assert.equal(outputSchema.actorOutputSchemaVersion, 1);
+  assert.equal(outputSchema.type, 'object');
+  assert.ok(outputSchema.properties.fullDataset?.template);
+  assert.ok(outputSchema.properties.auditSummary?.template);
   assert.ok(inputSchema.properties.githubRepos);
   assert.ok(inputSchema.properties.lockfileUrls);
   assert.ok(inputSchema.properties.lockfileContent);

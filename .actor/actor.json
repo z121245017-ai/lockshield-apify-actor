@@ -1,13 +1,14 @@
 {
   "actorSpecification": 1,
   "name": "lockshield-supply-chain-sbom-auditor",
-  "title": "LockShield — GitHub Lockfile AGPL/BUSL License, Supply-Chain & CycloneDX 1.5 SBOM Auditor",
+  "title": "LockShield — GitHub Lockfile & CycloneDX 1.5 SBOM Auditor",
   "description": "Audit GitHub repositories or raw lockfiles (package-lock.json, pnpm-lock.yaml, Cargo.lock, poetry.lock, uv.lock) for AGPL/SSPL/BUSL SaaS license contamination, postinstall hooks, typosquats, and generate deterministic CycloneDX 1.5 SBOMs.",
   "version": "1.0",
   "buildTag": "latest",
   "minMemoryMbytes": 256,
   "maxMemoryMbytes": 1024,
   "input": "./input_schema.json",
+  "output": "./output_schema.json",
   "dockerfile": "../Dockerfile",
   "storages": {
     "dataset": {
